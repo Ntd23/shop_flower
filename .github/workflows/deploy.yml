@@ -1,0 +1,81 @@
+name: CI/CD pipeline - Shop Flower
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+
+  test:
+    name: 1. Test 
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with: 
+          php-version: '8.3'
+      - name: 1.1 Test cú pháp cấu hình Hạ tầng & PHP (Linting)
+        run: |
+          cp .env.example .env
+          docker compose -f docker-compose-custom.yml config -q
+          php -l public/index.php
+      - name: 1.2 Cài đặt thư viện (CÓ gói Dev) & Chạy PHPUnit Test
+        run: |
+          mkdir -p storage/logs storage/framework/cache/data storage/framework/sessions storage/framework/views bootstrap/cache
+          composer i --optimize-autoloader --no-interaction
+          php artisan test --testsuite=Unit
+
+  build:
+    name: 2. Đóng gói và đẩy image lên DockerHub
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Build và Push image PHP lên Docker Hub
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          tags: ${{ secrets.DOCKERHUB_USERNAME }}/ecommerce:shop-flower-latest
+          cache-from: type=gha,scope=shop-flower
+          cache-to: type=gha,mode=max,scope=shop-flower
+
+  deploy:
+    name: 3. Triển khai lên server
+    needs: build
+    runs-on: self-hosted
+    steps:
+      - name: 3.1 Pull code
+        uses: actions/checkout@v4
+      - name: 3.2 Đồng bộ folder lưu trữ media
+        run: |
+          mkdir -p $HOME/shop-flower-storage && chmod 777 $HOME/shop-flower-storage
+          rm -rf ./public/storage
+          ln -s $HOME/shop-flower-storage ./public/storage
+      - name: 3.3 Nạp .env từ Secrets
+        env:
+          ENV_PRODUCTION: ${{secrets.ENV_PRODUCTION}}
+        run:  |
+          printf "%s\n" "$ENV_PRODUCTION" > ./.env
+      - name: 3.4 Pull image mới và khởi chạy hệ thống
+        run: |
+          docker compose -f docker-compose-custom.yml pull
+          docker compose -f docker-compose-custom.yml up -d --remove-orphans
+          docker image prune -f
+      - name: 3.5 Smoke test nghiệm thu
+        run: |
+          sleep 10
+          docker compose -f docker-compose-custom.yml ps
+          docker compose -f docker-compose-custom.yml exec -T app php artisan optimize:clear
+          if ! curl -fsSI http://127.0.0.1:8085; then
+            docker compose -f docker-compose-custom.yml logs --tail=30 app
+            exit 1
+          fi
