@@ -13,7 +13,7 @@ services:
     logging:
       driver: syslog
       options:
-        syslog-address: "upd://192.168.1.20:5140"
+        syslog-address: "udp://192.168.1.20:5140"
         tag: "shop-flower-app"
         mode: "non-blocking"
     depends_on:
